@@ -1,0 +1,7 @@
+extends:
+  - recommended
+
+rules:
+  # /up and /sanctum/csrf-cookie are framework bootstrap endpoints with no
+  # meaningful 4xx response; all /api/v1 operations still document their 4xx codes.
+  operation-4xx-response: off

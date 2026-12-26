@@ -1,0 +1,39 @@
+# Keep the build context small and keep secrets out of images.
+.git
+.github
+.gitignore
+.dockerignore
+.editorconfig
+*.md
+.env
+.env.*
+**/.env
+**/.env.*
+**/.env.example
+
+# Backend dependencies and runtime files
+backend/vendor
+backend/node_modules
+backend/public/storage
+backend/storage/logs/*
+backend/storage/framework/cache/data/*
+backend/storage/framework/sessions/*
+backend/storage/framework/views/*
+backend/storage/app/public/*
+backend/bootstrap/cache/*.php
+backend/.phpunit.cache
+backend/.phpunit.result.cache
+
+# Frontend dependencies and build output
+frontend/node_modules
+frontend/dist
+frontend/coverage
+frontend/.vite
+frontend/.env.local
+frontend/.env.*.local
+
+# Local artifacts
+docker-data
+*.log
+.DS_Store
+Thumbs.db

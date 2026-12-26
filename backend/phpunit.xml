@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+>
+    <!--
+        Test configuration defaults to SQLite in memory and never touches the
+        development database. Each variable is set both as an environment
+        variable and as a server variable because Laravel's Env repository
+        reads $_SERVER first, and container-injected variables (APP_ENV,
+        DB_CONNECTION, ...) would otherwise win over this file.
+
+        For MySQL parity against `veyra_test`, run `composer test:mysql`.
+    -->
+    <testsuites>
+        <testsuite name="Unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <testsuite name="Feature">
+            <directory>tests/Feature</directory>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
+    <php>
+        <env name="APP_NAME" value="Veyra" force="true"/>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="APP_KEY" value="base64:9mIG7Yr8fP/n9OoePTF8Da95aSQPFK/g88Ihv3Qsp9o=" force="true"/>
+        <env name="APP_DEBUG" value="true" force="true"/>
+        <env name="APP_MAINTENANCE_DRIVER" value="file" force="true"/>
+        <env name="APP_TIMEZONE" value="UTC" force="true"/>
+        <env name="APP_URL" value="http://localhost:8080" force="true"/>
+        <env name="BCRYPT_ROUNDS" value="4" force="true"/>
+        <env name="BROADCAST_CONNECTION" value="null" force="true"/>
+        <env name="CACHE_STORE" value="array" force="true"/>
+        <env name="CORS_ALLOWED_ORIGINS" value="http://localhost:5173" force="true"/>
+        <env name="DB_CONNECTION" value="sqlite" force="true"/>
+        <env name="DB_DATABASE" value=":memory:" force="true"/>
+        <env name="DB_URL" value="" force="true"/>
+        <env name="MAIL_MAILER" value="array" force="true"/>
+        <env name="QUEUE_CONNECTION" value="sync" force="true"/>
+        <env name="SANCTUM_STATEFUL_DOMAINS" value="localhost:5173,127.0.0.1:5173" force="true"/>
+        <env name="SESSION_DRIVER" value="array" force="true"/>
+
+        <server name="APP_NAME" value="Veyra"/>
+        <server name="APP_ENV" value="testing"/>
+        <server name="APP_KEY" value="base64:9mIG7Yr8fP/n9OoePTF8Da95aSQPFK/g88Ihv3Qsp9o="/>
+        <server name="APP_DEBUG" value="true"/>
+        <server name="APP_MAINTENANCE_DRIVER" value="file"/>
+        <server name="APP_TIMEZONE" value="UTC"/>
+        <server name="APP_URL" value="http://localhost:8080"/>
+        <server name="BCRYPT_ROUNDS" value="4"/>
+        <server name="BROADCAST_CONNECTION" value="null"/>
+        <server name="CACHE_STORE" value="array"/>
+        <server name="CORS_ALLOWED_ORIGINS" value="http://localhost:5173"/>
+        <server name="DB_CONNECTION" value="sqlite"/>
+        <server name="DB_DATABASE" value=":memory:"/>
+        <server name="DB_URL" value=""/>
+        <server name="MAIL_MAILER" value="array"/>
+        <server name="QUEUE_CONNECTION" value="sync"/>
+        <server name="SANCTUM_STATEFUL_DOMAINS" value="localhost:5173,127.0.0.1:5173"/>
+        <server name="SESSION_DRIVER" value="array"/>
+    </php>
+</phpunit>

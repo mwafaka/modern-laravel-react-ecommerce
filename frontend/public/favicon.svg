@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Veyra">
+  <rect width="64" height="64" rx="16" fill="#1f1b16" />
+  <path d="M17 18h8.6L32 39.4 38.4 18H47L36.3 48h-8.6L17 18Z" fill="#f4eee2" />
+  <circle cx="46" cy="44" r="4" fill="#c96a3d" />
+</svg>

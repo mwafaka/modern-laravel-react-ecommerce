@@ -1,0 +1,141 @@
+name: veyra-prod
+
+# Production stack for Veyra.
+#
+# Usage:
+#   docker compose --env-file .env.production -f compose.prod.yaml up -d --wait
+#
+# No source code is bind-mounted, MySQL is never published, and only the
+# gateway is exposed (on loopback for the TLS-terminating edge proxy).
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  app:
+    image: ${APP_IMAGE:-veyra-app:prod}
+    build:
+      context: .
+      dockerfile: docker/php/Dockerfile
+      target: production
+    environment:
+      APP_NAME: ${APP_NAME:-Veyra}
+      APP_ENV: production
+      APP_KEY: ${APP_KEY:?Set APP_KEY in .env.production}
+      APP_DEBUG: "false"
+      APP_URL: ${APP_URL:?Set APP_URL in .env.production}
+      APP_TIMEZONE: UTC
+      APP_LOCALE: en
+      APP_FALLBACK_LOCALE: en
+      APP_FAKER_LOCALE: en_US
+      BCRYPT_ROUNDS: 12
+      LOG_CHANNEL: stderr
+      LOG_LEVEL: ${LOG_LEVEL:-warning}
+      DB_CONNECTION: mysql
+      DB_HOST: mysql
+      DB_PORT: 3306
+      DB_DATABASE: ${DB_DATABASE:?Set DB_DATABASE in .env.production}
+      DB_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in .env.production}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.production}
+      SESSION_DRIVER: database
+      SESSION_LIFETIME: 120
+      SESSION_ENCRYPT: "false"
+      # Defaults to true; only the local HTTP smoke test overrides it.
+      SESSION_SECURE_COOKIE: "${SESSION_SECURE_COOKIE:-true}"
+      SESSION_SAME_SITE: lax
+      CACHE_STORE: database
+      QUEUE_CONNECTION: sync
+      BROADCAST_CONNECTION: log
+      FILESYSTEM_DISK: local
+      MAIL_MAILER: log
+      SANCTUM_STATEFUL_DOMAINS: ${APP_DOMAIN:?Set APP_DOMAIN in .env.production}
+      CORS_ALLOWED_ORIGINS: ${APP_URL:?Set APP_URL in .env.production}
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-*}"
+    volumes:
+      - public_storage:/var/www/html/storage/app/public
+    depends_on:
+      mysql:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - php
+        - -r
+        - "exit(@fsockopen('127.0.0.1', 9000) ? 0 : 1);"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - backend
+
+  gateway:
+    image: ${GATEWAY_IMAGE:-veyra-gateway:prod}
+    build:
+      context: .
+      dockerfile: docker/gateway/Dockerfile
+      target: production
+    ports:
+      - "127.0.0.1:${APP_PORT:-8080}:80"
+    volumes:
+      - public_storage:/var/www/storage:ro
+    depends_on:
+      app:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    logging: *default-logging
+    networks:
+      - edge
+      - backend
+
+  mysql:
+    image: mysql:8.4
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    environment:
+      MYSQL_DATABASE: ${DB_DATABASE:?Set DB_DATABASE in .env.production}
+      MYSQL_USER: ${DB_USERNAME:?Set DB_USERNAME in .env.production}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env.production}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env.production}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "mysqladmin ping -h 127.0.0.1 -u root --password=\"$$MYSQL_ROOT_PASSWORD\" --silent"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    logging: *default-logging
+    networks:
+      - backend
+
+networks:
+  # Public-facing network for the gateway's published loopback port.
+  edge:
+    driver: bridge
+  # Internal network: app and MySQL have no route to or from the internet.
+  backend:
+    driver: bridge
+    internal: true
+
+volumes:
+  mysql_data:
+  public_storage:

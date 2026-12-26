@@ -1,0 +1,3214 @@
+openapi: 3.1.0
+info:
+  title: Veyra API
+  version: 1.0.0
+  summary: REST API for the Veyra storefront and admin console
+  description: |
+    Veyra is a Laravel 13 + React e-commerce application. This document is the
+    authoritative, machine-readable contract for the `/api/v1` API, including
+    authentication, request validation, response envelopes, schemas, and error
+    responses. The human-readable conventions and examples live in
+    `docs/API_CONVENTIONS.md`.
+
+    ## Base URL and format
+
+    - Every versioned API endpoint lives under `/api/v1` on the application host.
+    - Requests and responses use JSON (`Accept: application/json`,
+      `Content-Type: application/json`), except the two product image endpoints
+      which use `multipart/form-data`.
+    - Money values are integer USD cents and always end in `_cents`.
+    - Timestamps are ISO-8601 UTC strings. Filter dates are `YYYY-MM-DD` UTC days.
+
+    ## Authentication and CSRF
+
+    The SPA uses Sanctum first-party cookie authentication. Guests and API
+    clients do not send bearer tokens.
+
+    1. Call `GET /sanctum/csrf-cookie` (with credentials) to receive the
+       `XSRF-TOKEN` cookie and a session cookie (`veyra-session`).
+    2. Send the URL-decoded `XSRF-TOKEN` value in the `X-XSRF-TOKEN` header on
+       every state-changing request (`POST`, `PATCH`, `PUT`, `DELETE`). Those
+       requests are marked with a required `X-XSRF-TOKEN` header parameter.
+    3. Call `POST /api/v1/auth/login` or `POST /api/v1/auth/register` to start
+       an authenticated session. Send cookies with every request
+       (`withCredentials: true` in Axios or `credentials: 'include'` in fetch).
+    4. Call `POST /api/v1/auth/logout` to invalidate the session.
+
+    Protected routes accept only active accounts. Inactive accounts receive
+    `403 account_disabled` even if a session cookie still exists. Logout
+    remains available to inactive accounts so they can invalidate the
+    session. Admin routes additionally require `role = admin`; other
+    authenticated users receive `403 forbidden`.
+
+    ## Response envelopes
+
+    - **Single resource / non-paginated collection:** `{ "data": ... }`.
+    - **Paginated collection:** `{ "data": [...], "links": { "first", "last",
+      "prev", "next" }, "meta": { "current_page", "from", "last_page", "links",
+      "path", "per_page", "to", "total" } }`.
+    - **No content:** `204` with an empty body.
+    - **Error:** `{ "message": "...", "code": "...", "errors": { ... } }`.
+      `errors` is present only when field-level details exist, and error
+      responses never include `data`.
+
+    ## Error codes
+
+    | HTTP | `code` | Meaning |
+    | --- | --- | --- |
+    | 401 | `unauthenticated` | Missing or expired session |
+    | 403 | `forbidden` | Authenticated but not permitted by role or policy |
+    | 403 | `account_disabled` | The account is inactive |
+    | 404 | `not_found` | Unknown route or resource, inactive public product, or out-of-scope customer |
+    | 405 | `method_not_allowed` | Unsupported method for an existing route |
+    | 409 | `insufficient_stock` | Requested quantity or product availability conflicts with stock |
+    | 409 | `cart_empty` | Checkout attempted with an empty cart |
+    | 409 | `invalid_order_transition` | Order status change is not allowed from the current state |
+    | 409 | `category_in_use` | Category deletion blocked by referencing products |
+    | 409 | `image_limit_reached` | Product already has the maximum of five images |
+    | 419 | `csrf_token_mismatch` | Missing or expired CSRF token; refresh `/sanctum/csrf-cookie` |
+    | 422 | `validation_failed` | Request body or query validation failed |
+    | 429 | `too_many_requests` | Rate limit exceeded |
+    | 500 | `server_error` | Unexpected error; details are logged and never returned |
+
+    Unsupported HTTP methods on a documented path return `405 method_not_allowed`
+    with the standard error envelope.
+
+    ## Rate limits
+
+    | Limiter | Applies to | Limit |
+    | --- | --- | --- |
+    | `login` | `POST /api/v1/auth/login` | 5 failed attempts per minute per email + IP |
+    | `register` | `POST /api/v1/auth/register` | 5 requests per minute per IP |
+    | `checkout` | `POST /api/v1/checkout` | 10 requests per minute per authenticated user |
+    | `api` | All other `/api/v1` routes | 120 requests per minute per user, or per IP for guests |
+
+    Rate-limited responses return `429 too_many_requests` with `Retry-After` and
+    rate-limit headers.
+
+    ## Pagination and sorting
+
+    `page` is 1-based. `per_page` defaults and limits vary by endpoint and are
+    documented on each operation. An out-of-range page returns `200` with an
+    empty `data` array and the requested `current_page`. Unsupported sort values
+    or invalid parameters return `422 validation_failed`.
+
+    ## Interactive requests
+
+    The Swagger UI's "Try it out" sends same-origin requests with credentials.
+    It fetches `/sanctum/csrf-cookie` and echoes the `XSRF-TOKEN` value in
+    `X-XSRF-TOKEN` before state-changing requests. Mutations such as checkout
+    change demo data, so use them deliberately.
+  license:
+    name: MIT
+    identifier: MIT
+servers:
+  - url: /
+    description: Current origin. All paths below include their full prefix.
+tags:
+  - name: Admin Categories
+    description: Admin category management.
+  - name: Admin Customers
+    description: Admin customer directory and account activation.
+  - name: Admin Dashboard
+    description: Admin sales and inventory metrics.
+  - name: Admin Orders
+    description: Admin order search, detail, and status transitions.
+  - name: Admin Products
+    description: Admin product, inventory, and image management.
+  - name: Auth
+    description: Sanctum SPA cookie authentication and CSRF bootstrap.
+  - name: Cart
+    description: Authenticated customer shopping cart.
+  - name: Catalog
+    description: Public product and category browsing.
+  - name: Checkout
+    description: Cash-on-delivery checkout from the authenticated cart.
+  - name: Orders
+    description: Customer order history, detail, and cancellation.
+  - name: System
+    description: Framework health check.
+security:
+  - sanctumSession: []
+paths:
+  /up:
+    get:
+      operationId: getHealth
+      tags:
+        - System
+      summary: Application health check
+      description: |
+        Laravel health endpoint. Returns `200` when the application boots.
+        This route is outside `/api/v1` and is not rate limited by the API
+        limiter.
+      security: []
+      responses:
+        '200':
+          description: The application is healthy.
+          content:
+            text/html:
+              schema:
+                type: string
+  /sanctum/csrf-cookie:
+    get:
+      operationId: getCsrfCookie
+      tags:
+        - Auth
+      summary: Issue CSRF and session cookies
+      description: |
+        Laravel Sanctum CSRF cookie endpoint. Sets the `XSRF-TOKEN` cookie and
+        starts the session cookie (`veyra-session`). Call this before the first
+        state-changing request and whenever a request fails with `419` or
+        `csrf_token_mismatch`. Send the URL-decoded `XSRF-TOKEN` cookie value in
+        the `X-XSRF-TOKEN` header on mutating requests.
+      security: []
+      responses:
+        '204':
+          description: CSRF and session cookies issued. The response body is empty.
+          headers:
+            Set-Cookie:
+              description: |
+                One or more `Set-Cookie` headers setting `XSRF-TOKEN` and the
+                HttpOnly `veyra-session` cookie.
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/categories:
+    get:
+      operationId: listCategories
+      tags:
+        - Catalog
+      summary: List public categories
+      description: |
+        Returns every category ordered by name. `products_count` counts only
+        active products. This endpoint is not paginated.
+      security: []
+      responses:
+        '200':
+          description: All categories ordered by name.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryListResponse'
+              examples:
+                categories:
+                  summary: Two categories with active product counts
+                  value:
+                    data:
+                      - id: 2
+                        name: Lighting
+                        slug: lighting
+                        description: Warm, considered light for desks, shelves, and bedside tables.
+                        products_count: 4
+                        created_at: '2026-12-01T09:00:00.000000Z'
+                        updated_at: '2026-12-01T09:00:00.000000Z'
+                      - id: 4
+                        name: Kitchen & Dining
+                        slug: kitchen-dining
+                        description: Practical pieces for cooking, serving, and gathering.
+                        products_count: 2
+                        created_at: '2026-12-01T09:00:00.000000Z'
+                        updated_at: '2026-12-01T09:00:00.000000Z'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/products:
+    get:
+      operationId: listProducts
+      tags:
+        - Catalog
+      summary: List public products
+      description: |
+        Returns a paginated list of active products, newest first by default.
+        Categories and images are eager loaded. Unknown category slugs simply
+        match no products.
+      security: []
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive partial match against product name or SKU.
+          schema:
+            type: string
+            maxLength: 100
+        - name: category
+          in: query
+          required: false
+          description: Category slug to filter by.
+          schema:
+            type: string
+            maxLength: 100
+        - name: min_price_cents
+          in: query
+          required: false
+          description: Inclusive minimum current price in USD cents.
+          schema:
+            type: integer
+            minimum: 0
+        - name: max_price_cents
+          in: query
+          required: false
+          description: Inclusive maximum current price in USD cents.
+          schema:
+            type: integer
+            minimum: 0
+        - name: featured
+          in: query
+          required: false
+          description: Filter featured products. Accepts `1`, `0`, `true`, or `false`.
+          schema:
+            type: boolean
+        - name: sort
+          in: query
+          required: false
+          description: Sort order. Defaults to `newest` (`created_at DESC, id DESC`).
+          schema:
+            type: string
+            enum:
+              - newest
+              - price_asc
+              - price_desc
+              - name_asc
+              - name_desc
+            default: newest
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPagePublicProductsParam'
+      responses:
+        '200':
+          description: Paginated active products.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPaginatedResponse'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/products/{slug}:
+    get:
+      operationId: getProduct
+      tags:
+        - Catalog
+      summary: Get a public product by slug
+      description: |
+        Returns an active product with its category and images. Unknown or
+        inactive product slugs return `404 not_found`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ProductSlugPathParam'
+      responses:
+        '200':
+          description: The active product.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+              examples:
+                product:
+                  summary: Product with a cover image and sale price
+                  value:
+                    data:
+                      id: 7
+                      name: Aria Desk Lamp
+                      slug: aria-desk-lamp
+                      sku: VEY-LGT-001
+                      description: A softly diffused task light for focused work.
+                      price_cents: 12900
+                      compare_at_price_cents: 15900
+                      discount_percentage: 19
+                      currency: USD
+                      stock_quantity: 24
+                      in_stock: true
+                      is_active: true
+                      is_featured: true
+                      category:
+                        id: 2
+                        name: Lighting
+                        slug: lighting
+                      images:
+                        - id: 11
+                          url: /storage/products/01jfb2z8r5t4m3xq9k7n6c1a0b.webp
+                          alt_text: Aria Desk Lamp on a walnut desk
+                          sort_order: 0
+                      primary_image_url: /storage/products/01jfb2z8r5t4m3xq9k7n6c1a0b.webp
+                      created_at: '2026-12-01T09:00:00.000000Z'
+                      updated_at: '2026-12-01T09:00:00.000000Z'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/auth/register:
+    post:
+      operationId: register
+      tags:
+        - Auth
+      summary: Register a customer account
+      description: |
+        Creates a customer account, signs the user in, and returns the user.
+        Role and active status are always assigned by the server and cannot be
+        supplied in the request. Rate limited to 5 requests per minute per IP.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              name: Maya Collins
+              email: maya@example.com
+              password: secret-password-1
+              password_confirmation: secret-password-1
+      responses:
+        '201':
+          description: Customer account created and signed in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags:
+        - Auth
+      summary: Sign in with email and password
+      description: |
+        Validates credentials and starts an authenticated session. Invalid
+        credentials return `422 validation_failed` with an error on `email`.
+        Inactive accounts return `403 account_disabled`. Five failed attempts
+        per minute per lowercase email and IP are allowed before `429`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: customer@veyra.test
+              password: password
+      responses:
+        '200':
+          description: Signed in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/auth/me:
+    get:
+      operationId: getCurrentUser
+      tags:
+        - Auth
+      summary: Get the current authenticated user
+      description: Returns the signed-in user, including role and active status.
+      responses:
+        '200':
+          description: The current user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      tags:
+        - Auth
+      summary: Sign out
+      description: Invalidates the session and regenerates the CSRF token. The response has no body. Available to inactive accounts as well as active ones.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      responses:
+        '204':
+          description: Signed out; the session is invalidated.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/cart:
+    get:
+      operationId: getCart
+      tags:
+        - Cart
+      summary: Get the caller's cart
+      description: |
+        Returns the authenticated user's cart, creating it lazily on first
+        access. An empty cart is still `200` with empty `items` and zero totals.
+      responses:
+        '200':
+          description: The caller's cart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+              examples:
+                cart:
+                  summary: Cart with one available line
+                  value:
+                    data:
+                      id: 3
+                      items:
+                        - id: 10
+                          quantity: 2
+                          unit_price_cents: 12900
+                          line_total_cents: 25800
+                          available: true
+                          issue: null
+                          product:
+                            id: 7
+                            name: Aria Desk Lamp
+                            slug: aria-desk-lamp
+                            price_cents: 12900
+                            compare_at_price_cents: 15900
+                            stock_quantity: 24
+                            is_active: true
+                            primary_image_url: /storage/products/01jfb2z8r5t4m3xq9k7n6c1a0b.webp
+                      line_count: 1
+                      total_quantity: 2
+                      has_unavailable_items: false
+                      subtotal_cents: 25800
+                      shipping_total_cents: 0
+                      total_cents: 25800
+                      free_shipping_threshold_cents: 10000
+                      currency: USD
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/cart/items:
+    post:
+      operationId: addCartItem
+      tags:
+        - Cart
+      summary: Add a product to the cart
+      description: |
+        Adds a quantity to an existing line for the product or creates a new
+        line. The resulting line quantity must not exceed `99` or the product's
+        current stock. Returns the full updated cart with `201`.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddCartItemRequest'
+            example:
+              product_id: 7
+              quantity: 2
+      responses:
+        '201':
+          description: Cart line added; returns the full cart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/InsufficientStock'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/cart/items/{cartItem}:
+    parameters:
+      - $ref: '#/components/parameters/CartItemPathParam'
+    patch:
+      operationId: updateCartItem
+      tags:
+        - Cart
+      summary: Set a cart line quantity
+      description: |
+        Sets the absolute quantity for one of the caller's cart lines. Quantities
+        must be between 1 and 99 and must not exceed current stock. The cart
+        owner policy rejects other users' lines with `403 forbidden`.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCartItemRequest'
+            example:
+              quantity: 3
+      responses:
+        '200':
+          description: Cart line updated; returns the full cart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InsufficientStock'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      operationId: deleteCartItem
+      tags:
+        - Cart
+      summary: Remove a cart line
+      description: |
+        Removes one of the caller's cart lines and returns the refreshed cart
+        with `200` so totals can be updated in one round trip.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      responses:
+        '200':
+          description: Cart line removed; returns the full cart.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CartResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/checkout:
+    post:
+      operationId: checkout
+      tags:
+        - Checkout
+      summary: Place a cash-on-delivery order
+      description: |
+        Converts the caller's cart into an order in a single transaction. Every
+        line is re-priced from locked product rows; prices, totals, stock, and
+        status values in the request are never accepted. On success the order is
+        created with status `pending`, payment status `pending`, and payment
+        method `cod`; stock is decremented and the cart is emptied. The request
+        is rate limited to 10 attempts per minute per authenticated user.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutRequest'
+            example:
+              shipping_name: Maya Collins
+              shipping_phone: '+1 555 010 2040'
+              shipping_address_line1: 48 Linden Street
+              shipping_address_line2: Apt 3B
+              shipping_city: Portland
+              shipping_state: OR
+              shipping_postal_code: '97205'
+              shipping_country: US
+              customer_note: Leave with the front desk if I am out.
+              payment_method: cod
+      responses:
+        '201':
+          description: Order placed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The cart is empty, or one or more lines exceed current stock or availability.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              examples:
+                cartEmpty:
+                  summary: Empty cart
+                  value:
+                    message: Your cart is empty.
+                    code: cart_empty
+                insufficientStock:
+                  summary: Unavailable or over-requested lines
+                  value:
+                    message: One or more items are no longer available.
+                    code: insufficient_stock
+                    errors:
+                      items:
+                        - Only 2 units of "Aria Desk Lamp" are available.
+                        - '"Linen Throw" is no longer available.'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/orders:
+    get:
+      operationId: listOrders
+      tags:
+        - Orders
+      summary: List the caller's orders
+      description: |
+        Returns the authenticated user's orders, newest first, as paginated
+        order summaries. Other users' orders are never included.
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageCustomerOrdersParam'
+      responses:
+        '200':
+          description: Paginated order summaries for the caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummaryPaginatedResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/orders/{order}:
+    parameters:
+      - $ref: '#/components/parameters/OrderPathParam'
+    get:
+      operationId: getOrder
+      tags:
+        - Orders
+      summary: Get one of the caller's orders
+      description: |
+        Returns the order with delivery details, item snapshots, and status
+        history. Access is limited to the owner (and admins); other customers
+        receive `403 forbidden`.
+      responses:
+        '200':
+          description: Order detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/orders/{order}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/OrderPathParam'
+    post:
+      operationId: cancelOrder
+      tags:
+        - Orders
+      summary: Cancel a pending order
+      description: |
+        Cancels the caller's own order when it is still `pending`. The order is
+        restocked and a status history entry is appended; payment remains
+        `pending` because no money was collected. Any other current status
+        returns `409 invalid_order_transition`.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelOrderRequest'
+            example:
+              note: Ordered the wrong size
+      responses:
+        '200':
+          description: Order cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidOrderTransition'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/dashboard:
+    get:
+      operationId: getAdminDashboard
+      tags:
+        - Admin Dashboard
+      summary: Get admin dashboard metrics
+      description: |
+        Returns KPIs, a zero-filled daily sales series, recent orders, top
+        products, and low-stock products. Revenue and order counts include
+        non-cancelled orders placed in the selected UTC period, including today.
+        Defaults to 30 days when `period` is omitted.
+      parameters:
+        - name: period
+          in: query
+          required: false
+          description: Look-back window in days, including today (UTC).
+          schema:
+            type: integer
+            enum:
+              - 7
+              - 30
+              - 90
+            default: 30
+      responses:
+        '200':
+          description: Dashboard metrics for the selected period.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardResponse'
+              examples:
+                week:
+                  summary: Seven-day dashboard
+                  value:
+                    data:
+                      period: 7
+                      currency: USD
+                      generated_at: '2026-12-23T12:00:00.000000Z'
+                      summary:
+                        revenue_cents: 119300
+                        orders_count: 7
+                        average_order_value_cents: 17043
+                        pending_orders_count: 1
+                        customers_count: 128
+                        low_stock_products_count: 3
+                      sales_series:
+                        - date: '2026-12-17'
+                          revenue_cents: 25900
+                          orders_count: 2
+                        - date: '2026-12-18'
+                          revenue_cents: 0
+                          orders_count: 0
+                        - date: '2026-12-19'
+                          revenue_cents: 12900
+                          orders_count: 1
+                        - date: '2026-12-20'
+                          revenue_cents: 15900
+                          orders_count: 1
+                        - date: '2026-12-21'
+                          revenue_cents: 0
+                          orders_count: 0
+                        - date: '2026-12-22'
+                          revenue_cents: 38800
+                          orders_count: 2
+                        - date: '2026-12-23'
+                          revenue_cents: 25800
+                          orders_count: 1
+                      recent_orders:
+                        - id: 12
+                          order_number: VY-01JFB2Z8R5T4M3XQ9K7N6C1A0B
+                          customer_name: Maya Collins
+                          status: pending
+                          payment_status: pending
+                          total_cents: 25800
+                          placed_at: '2026-12-23T10:15:30.000000Z'
+                      top_products:
+                        - product_id: 7
+                          name: Aria Desk Lamp
+                          sku: VEY-LGT-001
+                          units_sold: 5
+                          revenue_cents: 64500
+                      low_stock:
+                        - id: 11
+                          name: Linen Throw
+                          sku: VEY-HOM-004
+                          stock_quantity: 2
+                          threshold: 5
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/categories:
+    get:
+      operationId: listAdminCategories
+      tags:
+        - Admin Categories
+      summary: List categories for administration
+      description: |
+        Returns paginated categories with `products_count` counting all products,
+        active or inactive.
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive partial match against category name.
+          schema:
+            type: string
+            maxLength: 100
+        - name: sort
+          in: query
+          required: false
+          description: Sort order. Defaults to `name_asc`.
+          schema:
+            type: string
+            enum:
+              - name_asc
+              - name_desc
+              - newest
+            default: name_asc
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageAdminParam'
+      responses:
+        '200':
+          description: Paginated categories.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryPaginatedResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      operationId: createAdminCategory
+      tags:
+        - Admin Categories
+      summary: Create a category
+      description: |
+        Creates a category. The slug is generated from the name (with a numeric
+        suffix on collision) and is immutable after creation.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoreCategoryRequest'
+            example:
+              name: Outdoor Living
+              description: Weather-ready pieces for balconies and gardens.
+      responses:
+        '201':
+          description: Category created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/categories/{category}:
+    parameters:
+      - $ref: '#/components/parameters/CategoryPathParam'
+    get:
+      operationId: getAdminCategory
+      tags:
+        - Admin Categories
+      summary: Get a category
+      description: Returns one category with its total product count.
+      responses:
+        '200':
+          description: The category.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateAdminCategory
+      tags:
+        - Admin Categories
+      summary: Update a category
+      description: |
+        Updates the category name and/or description. The slug never changes.
+        Omitted fields stay unchanged.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCategoryRequest'
+            example:
+              description: Warm, considered light for desks, shelves, and bedside tables.
+      responses:
+        '200':
+          description: Category updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      operationId: deleteAdminCategory
+      tags:
+        - Admin Categories
+      summary: Delete a category
+      description: |
+        Deletes a category that has no referencing products. If any product
+        still references it, the request returns `409 category_in_use`.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      responses:
+        '204':
+          description: Category deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/CategoryInUse'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/products:
+    get:
+      operationId: listAdminProducts
+      tags:
+        - Admin Products
+      summary: List products for administration
+      description: |
+        Returns paginated products including inactive ones, with optional search
+        by name or SKU, category, status, and stock filters.
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive partial match against product name or SKU.
+          schema:
+            type: string
+            maxLength: 100
+        - name: category_id
+          in: query
+          required: false
+          description: Category ID; must reference an existing category.
+          schema:
+            type: integer
+            minimum: 1
+        - name: status
+          in: query
+          required: false
+          description: Active status filter. Defaults to `all`.
+          schema:
+            type: string
+            enum:
+              - active
+              - inactive
+              - all
+            default: all
+        - name: stock
+          in: query
+          required: false
+          description: '`low` matches stock_quantity <= low_stock_threshold; `out` matches stock_quantity = 0.'
+          schema:
+            type: string
+            enum:
+              - low
+              - out
+        - name: sort
+          in: query
+          required: false
+          description: Sort order. Defaults to `newest`.
+          schema:
+            type: string
+            enum:
+              - newest
+              - price_asc
+              - price_desc
+              - name_asc
+              - name_desc
+              - stock_asc
+              - stock_desc
+            default: newest
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageAdminParam'
+      responses:
+        '200':
+          description: Paginated products.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPaginatedResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    post:
+      operationId: createAdminProduct
+      tags:
+        - Admin Products
+      summary: Create a product
+      description: |
+        Creates a product. The slug is generated from the name and is immutable;
+        the SKU is uppercased before uniqueness validation. `compare_at_price_cents`,
+        when present, must be greater than or equal to `price_cents`.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StoreProductRequest'
+            example:
+              category_id: 2
+              name: Aria Desk Lamp
+              sku: VEY-LGT-001
+              description: A softly diffused task light for focused work.
+              price_cents: 12900
+              compare_at_price_cents: 15900
+              stock_quantity: 24
+              is_active: true
+              is_featured: true
+      responses:
+        '201':
+          description: Product created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/products/{product}:
+    parameters:
+      - $ref: '#/components/parameters/ProductPathParam'
+    get:
+      operationId: getAdminProduct
+      tags:
+        - Admin Products
+      summary: Get a product
+      description: Returns one product, including inactive products, with category and images.
+      responses:
+        '200':
+          description: The product.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateAdminProduct
+      tags:
+        - Admin Products
+      summary: Update a product
+      description: |
+        Updates any subset of product fields. The effective compare-at price
+        (new or existing) must be greater than or equal to the effective price.
+        SKU uniqueness ignores this product, and the slug never changes.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProductRequest'
+            example:
+              price_cents: 11900
+              compare_at_price_cents: 14900
+      responses:
+        '200':
+          description: Product updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    delete:
+      operationId: deleteAdminProduct
+      tags:
+        - Admin Products
+      summary: Delete a product
+      description: |
+        Deletes the product, cascades its images and open cart lines, and removes
+        stored image files after the transaction commits. Existing order item
+        snapshots are preserved with `product_id` set to `null`. Historical
+        orders are not restocked or altered.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      responses:
+        '204':
+          description: Product deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/products/{product}/images:
+    parameters:
+      - $ref: '#/components/parameters/ProductPathParam'
+    post:
+      operationId: uploadAdminProductImage
+      tags:
+        - Admin Products
+      summary: Upload a product image
+      description: |
+        Uploads one JPEG, PNG, or WebP image (max 2048 KB, max 4000x4000 px).
+        A product may have at most five images; a sixth upload returns
+        `409 image_limit_reached`. Files are stored under generated names and
+        appended with the next `sort_order`; the lowest `sort_order` is the cover.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UploadProductImageRequest'
+      responses:
+        '201':
+          description: Image uploaded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductImageResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ImageLimitReached'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/products/{product}/images/{productImage}:
+    parameters:
+      - $ref: '#/components/parameters/ProductPathParam'
+      - $ref: '#/components/parameters/ProductImagePathParam'
+    delete:
+      operationId: deleteAdminProductImage
+      tags:
+        - Admin Products
+      summary: Delete a product image
+      description: |
+        Deletes the image row and its stored file after commit. Deleting the
+        cover promotes the image with the next lowest `sort_order`. An image ID
+        that does not belong to the product returns `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      responses:
+        '204':
+          description: Image deleted.
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/orders:
+    get:
+      operationId: listAdminOrders
+      tags:
+        - Admin Orders
+      summary: List all orders
+      description: |
+        Returns paginated order summaries across all customers with search,
+        status, payment status, placed-date range, and sort filters.
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive partial match against order number, customer name, or customer email.
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          required: false
+          description: Filter by order status.
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - name: payment_status
+          in: query
+          required: false
+          description: Filter by payment status.
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+        - name: from
+          in: query
+          required: false
+          description: Inclusive start of the placed_at UTC date range (`YYYY-MM-DD`).
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          description: Inclusive end of the placed_at UTC date range (`YYYY-MM-DD`). Must be on or after `from` when both are supplied.
+          schema:
+            type: string
+            format: date
+        - name: sort
+          in: query
+          required: false
+          description: Sort order. Defaults to `newest` (`placed_at DESC, id DESC`).
+          schema:
+            type: string
+            enum:
+              - newest
+              - oldest
+              - total_desc
+              - total_asc
+            default: newest
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageAdminParam'
+      responses:
+        '200':
+          description: Paginated order summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummaryPaginatedResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/orders/{order}:
+    parameters:
+      - $ref: '#/components/parameters/OrderPathParam'
+    get:
+      operationId: getAdminOrder
+      tags:
+        - Admin Orders
+      summary: Get an order
+      description: Returns full order detail with items, customer, shipping, and status history.
+      responses:
+        '200':
+          description: Order detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/orders/{order}/status:
+    parameters:
+      - $ref: '#/components/parameters/OrderPathParam'
+    patch:
+      operationId: updateAdminOrderStatus
+      tags:
+        - Admin Orders
+      summary: Transition an order status
+      description: |
+        Applies an allowed status transition and appends a history entry.
+        Allowed transitions: `pending` to `processing` or `cancelled`;
+        `processing` to `shipped` or `cancelled`; `shipped` to `delivered`;
+        `delivered` and `cancelled` are terminal. Delivering an order marks
+        payment `paid`; cancelling restores stock. Any other transition returns
+        `409 invalid_order_transition`. When `note` is omitted or blank, a
+        default note is recorded.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateOrderStatusRequest'
+            example:
+              status: shipped
+              note: Handed to carrier, tracking VY123456789
+      responses:
+        '200':
+          description: Order status updated; returns the full order detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/InvalidOrderTransition'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/customers:
+    get:
+      operationId: listAdminCustomers
+      tags:
+        - Admin Customers
+      summary: List customers
+      description: |
+        Returns paginated customer-role accounts with order count, lifetime
+        spend, and last order date. Stats exclude cancelled orders. Admin
+        accounts never appear in this directory.
+      parameters:
+        - name: search
+          in: query
+          required: false
+          description: Case-insensitive partial match against name or email.
+          schema:
+            type: string
+            maxLength: 100
+        - name: status
+          in: query
+          required: false
+          description: Active status filter. Omit for all customers.
+          schema:
+            type: string
+            enum:
+              - active
+              - inactive
+        - name: sort
+          in: query
+          required: false
+          description: Sort order. Defaults to `newest`.
+          schema:
+            type: string
+            enum:
+              - newest
+              - name_asc
+              - name_desc
+            default: newest
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PerPageAdminParam'
+      responses:
+        '200':
+          description: Paginated customer summaries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerPaginatedResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /api/v1/admin/customers/{user}:
+    parameters:
+      - $ref: '#/components/parameters/CustomerPathParam'
+    get:
+      operationId: getAdminCustomer
+      tags:
+        - Admin Customers
+      summary: Get a customer
+      description: |
+        Returns a customer's summary plus their five most recent order
+        summaries. The `{user}` parameter is scoped to customer-role accounts;
+        an admin ID returns `404 not_found`.
+      responses:
+        '200':
+          description: Customer detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    patch:
+      operationId: updateAdminCustomer
+      tags:
+        - Admin Customers
+      summary: Activate or deactivate a customer
+      description: |
+        Sets the customer's active status. Deactivated customers can no longer
+        log in or use authenticated endpoints (`403 account_disabled`); their
+        data and orders remain intact. Reactivation restores access. Returns the
+        customer detail shape including recent orders.
+      parameters:
+        - $ref: '#/components/parameters/CSRFTokenHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomerRequest'
+            example:
+              is_active: false
+      responses:
+        '200':
+          description: Customer updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerDetailResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '419':
+          $ref: '#/components/responses/CsrfTokenMismatch'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/ServerError'
+components:
+  securitySchemes:
+    sanctumSession:
+      type: apiKey
+      in: cookie
+      name: veyra-session
+      description: |
+        HttpOnly Laravel session cookie created by `POST /api/v1/auth/login` or
+        `POST /api/v1/auth/register` after bootstrapping CSRF with
+        `GET /sanctum/csrf-cookie`. State-changing requests also require the
+        URL-decoded `XSRF-TOKEN` cookie value in the `X-XSRF-TOKEN` header.
+  parameters:
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: 1-based page number to return.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PerPagePublicProductsParam:
+      name: per_page
+      in: query
+      required: false
+      description: Number of products per page (1-48). Defaults to 12.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 48
+        default: 12
+    PerPageCustomerOrdersParam:
+      name: per_page
+      in: query
+      required: false
+      description: Number of orders per page (1-50). Defaults to 10.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 10
+    PerPageAdminParam:
+      name: per_page
+      in: query
+      required: false
+      description: Number of records per page (1-100). Defaults to 20.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    CSRFTokenHeader:
+      name: X-XSRF-TOKEN
+      in: header
+      required: true
+      description: |
+        URL-decoded value of the `XSRF-TOKEN` cookie. Obtain or refresh the
+        cookie with `GET /sanctum/csrf-cookie`. Missing or stale tokens return
+        `419 csrf_token_mismatch` for stateful requests.
+      schema:
+        type: string
+    ProductSlugPathParam:
+      name: slug
+      in: path
+      required: true
+      description: Immutable lowercase kebab-case product slug.
+      schema:
+        type: string
+    CategoryPathParam:
+      name: category
+      in: path
+      required: true
+      description: Category ID.
+      schema:
+        type: integer
+        minimum: 1
+    ProductPathParam:
+      name: product
+      in: path
+      required: true
+      description: Product ID.
+      schema:
+        type: integer
+        minimum: 1
+    ProductImagePathParam:
+      name: productImage
+      in: path
+      required: true
+      description: Product image ID belonging to the product.
+      schema:
+        type: integer
+        minimum: 1
+    CartItemPathParam:
+      name: cartItem
+      in: path
+      required: true
+      description: Cart line ID belonging to the caller's cart.
+      schema:
+        type: integer
+        minimum: 1
+    OrderPathParam:
+      name: order
+      in: path
+      required: true
+      description: Order ID.
+      schema:
+        type: integer
+        minimum: 1
+    CustomerPathParam:
+      name: user
+      in: path
+      required: true
+      description: Customer-role user ID. Admin IDs are outside the route binding scope and return 404.
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    Unauthenticated:
+      description: No valid authenticated session.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            unauthenticated:
+              value:
+                message: Unauthenticated.
+                code: unauthenticated
+    Forbidden:
+      description: |
+        Authenticated but not allowed (policy or admin-only route), or the
+        account has been disabled.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            forbidden:
+              summary: Not permitted by role or policy
+              value:
+                message: This action is unauthorized.
+                code: forbidden
+            accountDisabled:
+              summary: Inactive account
+              value:
+                message: This account has been disabled. Please contact support.
+                code: account_disabled
+    NotFound:
+      description: The requested resource was not found.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            notFound:
+              value:
+                message: The requested resource was not found.
+                code: not_found
+    ValidationFailed:
+      description: Request body or query validation failed.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            validationFailed:
+              value:
+                message: The given data was invalid.
+                code: validation_failed
+                errors:
+                  email:
+                    - The email field is required.
+    CsrfTokenMismatch:
+      description: CSRF token missing or expired. Refresh `GET /sanctum/csrf-cookie` and retry.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            csrfTokenMismatch:
+              value:
+                message: Your session has expired. Please refresh the page and try again.
+                code: csrf_token_mismatch
+    TooManyRequests:
+      description: Rate limit exceeded.
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying.
+          schema:
+            type: integer
+            minimum: 0
+        X-RateLimit-Limit:
+          description: Request limit for the current window.
+          schema:
+            type: integer
+        X-RateLimit-Remaining:
+          description: Requests remaining in the current window.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            tooManyRequests:
+              value:
+                message: Too many requests. Please try again later.
+                code: too_many_requests
+    ServerError:
+      description: Unexpected server error. Details are logged and never returned to clients.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            serverError:
+              value:
+                message: Something went wrong. Please try again later.
+                code: server_error
+    InsufficientStock:
+      description: The product is unavailable or the requested quantity exceeds current stock.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            quantityExceedsStock:
+              value:
+                message: Only 2 units of "Aria Desk Lamp" are available.
+                code: insufficient_stock
+                errors:
+                  quantity:
+                    - Only 2 units of "Aria Desk Lamp" are available.
+            productUnavailable:
+              value:
+                message: '"Linen Throw" is no longer available.'
+                code: insufficient_stock
+                errors:
+                  product_id:
+                    - '"Linen Throw" is no longer available.'
+    InvalidOrderTransition:
+      description: The requested status transition is not allowed from the order's current status.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            invalidTransition:
+              value:
+                message: Orders cannot transition from "delivered" to "cancelled".
+                code: invalid_order_transition
+    CategoryInUse:
+      description: The category cannot be deleted while products still reference it.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            categoryInUse:
+              value:
+                message: This category cannot be deleted while products still reference it.
+                code: category_in_use
+    ImageLimitReached:
+      description: The product already has the maximum of five images.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          examples:
+            imageLimitReached:
+              value:
+                message: A product may have at most 5 images.
+                code: image_limit_reached
+  schemas:
+    ErrorEnvelope:
+      type: object
+      description: |
+        Standard error envelope. `errors` is present only when field-level
+        details exist. Successful responses use `data` instead and never mix
+        with error payloads.
+      required:
+        - message
+        - code
+      properties:
+        message:
+          type: string
+          description: Safe-to-display error message.
+        code:
+          type: string
+          description: |
+            Stable machine-readable code: `unauthenticated`, `forbidden`,
+            `account_disabled`, `not_found`, `method_not_allowed`,
+            `insufficient_stock`, `cart_empty`, `invalid_order_transition`,
+            `category_in_use`, `image_limit_reached`, `csrf_token_mismatch`,
+            `validation_failed`, `too_many_requests`, or `server_error`.
+        errors:
+          type: object
+          description: Field-specific messages keyed by field or logical group.
+          additionalProperties:
+            type: array
+            items:
+              type: string
+    PaginationLinks:
+      type: object
+      required:
+        - first
+        - last
+        - prev
+        - next
+      properties:
+        first:
+          type: string
+          format: uri
+          description: URL of the first page.
+        last:
+          type: string
+          format: uri
+          description: URL of the last page.
+        prev:
+          type: [string, 'null']
+          format: uri
+          description: URL of the previous page, or null on the first page.
+        next:
+          type: [string, 'null']
+          format: uri
+          description: URL of the next page, or null on the last page.
+    PaginationMetaLink:
+      type: object
+      required:
+        - url
+        - label
+        - page
+        - active
+      properties:
+        url:
+          type: [string, 'null']
+          format: uri
+          description: Link URL, or null for a disabled navigation entry.
+        label:
+          type: string
+          description: Display label (may contain HTML entities such as `&laquo;`).
+        page:
+          type: [integer, 'null']
+          description: Target page number, or null when not applicable.
+        active:
+          type: boolean
+          description: Whether this entry represents the current page.
+    PaginationMeta:
+      type: object
+      required:
+        - current_page
+        - from
+        - last_page
+        - links
+        - path
+        - per_page
+        - to
+        - total
+      properties:
+        current_page:
+          type: integer
+          minimum: 1
+        from:
+          type: [integer, 'null']
+          description: Index of the first item on this page, or null when empty.
+        last_page:
+          type: integer
+          minimum: 1
+        links:
+          type: array
+          description: Page navigation links generated by Laravel's paginator.
+          items:
+            $ref: '#/components/schemas/PaginationMetaLink'
+        path:
+          type: string
+          format: uri
+          description: Base URL of the paginated collection.
+        per_page:
+          type: integer
+          minimum: 1
+        to:
+          type: [integer, 'null']
+          description: Index of the last item on this page, or null when empty.
+        total:
+          type: integer
+          minimum: 0
+    User:
+      type: object
+      required:
+        - id
+        - name
+        - email
+        - role
+        - is_active
+        - created_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum:
+            - customer
+            - admin
+        is_active:
+          type: boolean
+        created_at:
+          type: [string, 'null']
+          format: date-time
+    Category:
+      type: object
+      required:
+        - id
+        - name
+        - slug
+        - description
+        - products_count
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        slug:
+          type: string
+          description: Immutable lowercase kebab-case slug generated from the name.
+        description:
+          type: [string, 'null']
+        products_count:
+          type: integer
+          minimum: 0
+          description: Active product count on public endpoints; total product count on admin endpoints.
+        created_at:
+          type: [string, 'null']
+          format: date-time
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+    ProductImage:
+      type: object
+      required:
+        - id
+        - url
+        - alt_text
+        - sort_order
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        url:
+          type: [string, 'null']
+          description: Relative public URL under `/storage/`, or null when empty.
+        alt_text:
+          type: [string, 'null']
+        sort_order:
+          type: integer
+          minimum: 0
+          description: Ordering index; the lowest sort_order is the cover image.
+    ProductCategory:
+      type: object
+      required:
+        - id
+        - name
+        - slug
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        slug:
+          type: string
+    Product:
+      type: object
+      required:
+        - id
+        - name
+        - slug
+        - sku
+        - description
+        - price_cents
+        - compare_at_price_cents
+        - discount_percentage
+        - currency
+        - stock_quantity
+        - in_stock
+        - is_active
+        - is_featured
+        - category
+        - images
+        - primary_image_url
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        slug:
+          type: string
+        sku:
+          type: string
+        description:
+          type: string
+        price_cents:
+          type: integer
+          minimum: 1
+        compare_at_price_cents:
+          type: [integer, 'null']
+          minimum: 1
+          description: Optional original price in cents; null when not on sale.
+        discount_percentage:
+          type: [integer, 'null']
+          minimum: 0
+          description: Display-only integer discount computed when compare_at_price_cents is higher than price_cents.
+        currency:
+          type: string
+          enum:
+            - USD
+        stock_quantity:
+          type: integer
+          minimum: 0
+        in_stock:
+          type: boolean
+          description: True when stock_quantity is greater than zero.
+        is_active:
+          type: boolean
+        is_featured:
+          type: boolean
+        category:
+          $ref: '#/components/schemas/ProductCategory'
+        images:
+          type: array
+          description: Ordered by sort_order, then id.
+          items:
+            $ref: '#/components/schemas/ProductImage'
+        primary_image_url:
+          type: [string, 'null']
+          description: URL of the cover image (lowest sort_order), or null when the product has no images.
+        created_at:
+          type: [string, 'null']
+          format: date-time
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+    CartProduct:
+      type: object
+      required:
+        - id
+        - name
+        - slug
+        - price_cents
+        - compare_at_price_cents
+        - stock_quantity
+        - is_active
+        - primary_image_url
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        slug:
+          type: string
+        price_cents:
+          type: integer
+          minimum: 1
+          description: The product's current price.
+        compare_at_price_cents:
+          type: [integer, 'null']
+          minimum: 1
+        stock_quantity:
+          type: integer
+          minimum: 0
+        is_active:
+          type: boolean
+        primary_image_url:
+          type: [string, 'null']
+    CartItem:
+      type: object
+      required:
+        - id
+        - quantity
+        - unit_price_cents
+        - line_total_cents
+        - available
+        - issue
+        - product
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+        unit_price_cents:
+          type: integer
+          minimum: 1
+        line_total_cents:
+          type: integer
+          minimum: 0
+          description: Always unit_price_cents multiplied by quantity.
+        available:
+          type: boolean
+          description: True when the product is active and current stock covers quantity.
+        issue:
+          type: [string, 'null']
+          description: Display-ready explanation when available is false; null otherwise.
+        product:
+          $ref: '#/components/schemas/CartProduct'
+    Cart:
+      type: object
+      required:
+        - id
+        - items
+        - line_count
+        - total_quantity
+        - has_unavailable_items
+        - subtotal_cents
+        - shipping_total_cents
+        - total_cents
+        - free_shipping_threshold_cents
+        - currency
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartItem'
+        line_count:
+          type: integer
+          minimum: 0
+          description: Number of cart lines, including unavailable ones.
+        total_quantity:
+          type: integer
+          minimum: 0
+          description: Sum of quantities across all lines, including unavailable ones.
+        has_unavailable_items:
+          type: boolean
+        subtotal_cents:
+          type: integer
+          minimum: 0
+          description: Sum of line_total_cents for available lines only.
+        shipping_total_cents:
+          type: integer
+          minimum: 0
+          description: Zero when available subtotal is zero or meets the free-shipping threshold; otherwise the flat rate.
+        total_cents:
+          type: integer
+          minimum: 0
+          description: Available subtotal plus shipping.
+        free_shipping_threshold_cents:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum:
+            - USD
+    OrderStatus:
+      type: string
+      enum:
+        - pending
+        - processing
+        - shipped
+        - delivered
+        - cancelled
+    PaymentStatus:
+      type: string
+      enum:
+        - pending
+        - paid
+    PaymentMethod:
+      type: string
+      enum:
+        - cod
+    OrderCustomer:
+      type: object
+      required:
+        - id
+        - name
+        - email
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+    OrderSummary:
+      type: object
+      required:
+        - id
+        - order_number
+        - status
+        - payment_status
+        - payment_method
+        - customer
+        - subtotal_cents
+        - shipping_total_cents
+        - total_cents
+        - currency
+        - total_quantity
+        - placed_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        order_number:
+          type: string
+          description: 'Order identifier in the form `VY-<ULID>`.'
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        payment_method:
+          $ref: '#/components/schemas/PaymentMethod'
+        customer:
+          $ref: '#/components/schemas/OrderCustomer'
+        subtotal_cents:
+          type: integer
+          minimum: 0
+        shipping_total_cents:
+          type: integer
+          minimum: 0
+        total_cents:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum:
+            - USD
+        total_quantity:
+          type: integer
+          minimum: 0
+        placed_at:
+          type: string
+          format: date-time
+    OrderItem:
+      type: object
+      required:
+        - id
+        - product_id
+        - name
+        - sku
+        - image_url
+        - unit_price_cents
+        - quantity
+        - line_total_cents
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        product_id:
+          type: [integer, 'null']
+          description: Original product ID; null if the product was later deleted.
+        name:
+          type: string
+          description: Product name snapshot at purchase time.
+        sku:
+          type: string
+          description: Product SKU snapshot at purchase time.
+        image_url:
+          type: [string, 'null']
+          description: Cover image URL snapshot at purchase time; null when the product had no image.
+        unit_price_cents:
+          type: integer
+          minimum: 1
+        quantity:
+          type: integer
+          minimum: 1
+        line_total_cents:
+          type: integer
+          minimum: 1
+    ShippingAddress:
+      type: object
+      required:
+        - name
+        - phone
+        - address_line1
+        - address_line2
+        - city
+        - state
+        - postal_code
+        - country
+      properties:
+        name:
+          type: string
+        phone:
+          type: string
+        address_line1:
+          type: string
+        address_line2:
+          type: [string, 'null']
+        city:
+          type: string
+        state:
+          type: string
+        postal_code:
+          type: string
+        country:
+          type: string
+          pattern: '^[A-Z]{2}$'
+    StatusHistoryEntry:
+      type: object
+      required:
+        - id
+        - from_status
+        - to_status
+        - note
+        - changed_by
+        - created_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        from_status:
+          oneOf:
+            - $ref: '#/components/schemas/OrderStatus'
+            - type: 'null'
+          description: Previous status; null for the initial placement entry.
+        to_status:
+          $ref: '#/components/schemas/OrderStatus'
+        note:
+          type: string
+        changed_by:
+          oneOf:
+            - type: object
+              required:
+                - id
+                - name
+              properties:
+                id:
+                  type: integer
+                  minimum: 1
+                name:
+                  type: string
+            - type: 'null'
+          description: User who made the change, or null if unavailable.
+        created_at:
+          type: [string, 'null']
+          format: date-time
+    OrderDetail:
+      type: object
+      required:
+        - id
+        - order_number
+        - status
+        - payment_status
+        - payment_method
+        - customer
+        - shipping
+        - customer_note
+        - items
+        - subtotal_cents
+        - shipping_total_cents
+        - total_cents
+        - currency
+        - total_quantity
+        - placed_at
+        - created_at
+        - updated_at
+        - status_history
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        order_number:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        payment_method:
+          $ref: '#/components/schemas/PaymentMethod'
+        customer:
+          $ref: '#/components/schemas/OrderCustomer'
+        shipping:
+          $ref: '#/components/schemas/ShippingAddress'
+        customer_note:
+          type: [string, 'null']
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        subtotal_cents:
+          type: integer
+          minimum: 0
+        shipping_total_cents:
+          type: integer
+          minimum: 0
+        total_cents:
+          type: integer
+          minimum: 0
+        currency:
+          type: string
+          enum:
+            - USD
+        total_quantity:
+          type: integer
+          minimum: 0
+        placed_at:
+          type: string
+          format: date-time
+        created_at:
+          type: [string, 'null']
+          format: date-time
+        updated_at:
+          type: [string, 'null']
+          format: date-time
+        status_history:
+          type: array
+          description: Chronological status history, including the initial placement entry.
+          items:
+            $ref: '#/components/schemas/StatusHistoryEntry'
+    CustomerSummary:
+      type: object
+      required:
+        - id
+        - name
+        - email
+        - is_active
+        - orders_count
+        - total_spent_cents
+        - last_order_at
+        - created_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        is_active:
+          type: boolean
+        orders_count:
+          type: integer
+          minimum: 0
+          description: Count of non-cancelled orders.
+        total_spent_cents:
+          type: integer
+          minimum: 0
+          description: Sum of total_cents across non-cancelled orders.
+        last_order_at:
+          type: [string, 'null']
+          format: date-time
+          description: placed_at of the most recent non-cancelled order, or null.
+        created_at:
+          type: [string, 'null']
+          format: date-time
+    CustomerDetail:
+      type: object
+      required:
+        - id
+        - name
+        - email
+        - is_active
+        - orders_count
+        - total_spent_cents
+        - last_order_at
+        - created_at
+        - recent_orders
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        is_active:
+          type: boolean
+        orders_count:
+          type: integer
+          minimum: 0
+        total_spent_cents:
+          type: integer
+          minimum: 0
+        last_order_at:
+          type: [string, 'null']
+          format: date-time
+        created_at:
+          type: [string, 'null']
+          format: date-time
+        recent_orders:
+          type: array
+          description: The five most recent orders, newest first, including cancelled orders.
+          items:
+            $ref: '#/components/schemas/OrderSummary'
+    DashboardSummary:
+      type: object
+      required:
+        - revenue_cents
+        - orders_count
+        - average_order_value_cents
+        - pending_orders_count
+        - customers_count
+        - low_stock_products_count
+      properties:
+        revenue_cents:
+          type: integer
+          minimum: 0
+        orders_count:
+          type: integer
+          minimum: 0
+        average_order_value_cents:
+          type: integer
+          minimum: 0
+        pending_orders_count:
+          type: integer
+          minimum: 0
+        customers_count:
+          type: integer
+          minimum: 0
+        low_stock_products_count:
+          type: integer
+          minimum: 0
+    SalesPoint:
+      type: object
+      required:
+        - date
+        - revenue_cents
+        - orders_count
+      properties:
+        date:
+          type: string
+          format: date
+        revenue_cents:
+          type: integer
+          minimum: 0
+        orders_count:
+          type: integer
+          minimum: 0
+    DashboardRecentOrder:
+      type: object
+      required:
+        - id
+        - order_number
+        - customer_name
+        - status
+        - payment_status
+        - total_cents
+        - placed_at
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        order_number:
+          type: string
+        customer_name:
+          type: string
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        payment_status:
+          $ref: '#/components/schemas/PaymentStatus'
+        total_cents:
+          type: integer
+          minimum: 0
+        placed_at:
+          type: string
+          format: date-time
+    DashboardTopProduct:
+      type: object
+      required:
+        - product_id
+        - name
+        - sku
+        - units_sold
+        - revenue_cents
+      properties:
+        product_id:
+          type: [integer, 'null']
+          description: Product ID, or null for snapshots whose product was later deleted.
+        name:
+          type: string
+        sku:
+          type: string
+        units_sold:
+          type: integer
+          minimum: 0
+        revenue_cents:
+          type: integer
+          minimum: 0
+    DashboardLowStockItem:
+      type: object
+      required:
+        - id
+        - name
+        - sku
+        - stock_quantity
+        - threshold
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+        sku:
+          type: string
+        stock_quantity:
+          type: integer
+          minimum: 0
+        threshold:
+          type: integer
+          minimum: 0
+    DashboardMetrics:
+      type: object
+      required:
+        - period
+        - currency
+        - generated_at
+        - summary
+        - sales_series
+        - recent_orders
+        - top_products
+        - low_stock
+      properties:
+        period:
+          type: integer
+          enum:
+            - 7
+            - 30
+            - 90
+        currency:
+          type: string
+          enum:
+            - USD
+        generated_at:
+          type: string
+          format: date-time
+        summary:
+          $ref: '#/components/schemas/DashboardSummary'
+        sales_series:
+          type: array
+          description: One entry per day in the period, ascending, including zero-revenue days.
+          items:
+            $ref: '#/components/schemas/SalesPoint'
+        recent_orders:
+          type: array
+          description: The five newest orders regardless of status.
+          items:
+            $ref: '#/components/schemas/DashboardRecentOrder'
+        top_products:
+          type: array
+          description: Up to five best-selling product snapshots in the period, excluding cancelled orders.
+          items:
+            $ref: '#/components/schemas/DashboardTopProduct'
+        low_stock:
+          type: array
+          description: Up to five active products at or below the low-stock threshold.
+          items:
+            $ref: '#/components/schemas/DashboardLowStockItem'
+    RegisterRequest:
+      type: object
+      required:
+        - name
+        - email
+        - password
+        - password_confirmation
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Lowercased and trimmed before validation; must be unique.
+        password:
+          type: string
+          minLength: 8
+          maxLength: 255
+          description: At least 8 characters containing both letters and numbers; must match password_confirmation.
+        password_confirmation:
+          type: string
+          minLength: 8
+          maxLength: 255
+          description: Must match password.
+    LoginRequest:
+      type: object
+      required:
+        - email
+        - password
+      properties:
+        email:
+          type: string
+          format: email
+          maxLength: 255
+          description: Lowercased and trimmed before validation.
+        password:
+          type: string
+    AddCartItemRequest:
+      type: object
+      required:
+        - product_id
+        - quantity
+      properties:
+        product_id:
+          type: integer
+          minimum: 1
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+          description: Quantity to add; sums with an existing line and must not exceed stock or 99.
+    UpdateCartItemRequest:
+      type: object
+      required:
+        - quantity
+      properties:
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+    CheckoutRequest:
+      type: object
+      description: Shipping details and payment method. Money, stock, status, and owner fields are never accepted.
+      required:
+        - shipping_name
+        - shipping_phone
+        - shipping_address_line1
+        - shipping_city
+        - shipping_state
+        - shipping_postal_code
+        - shipping_country
+        - payment_method
+      properties:
+        shipping_name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        shipping_phone:
+          type: string
+          minLength: 1
+          maxLength: 30
+          pattern: '^(?=.*\d)[0-9+\-().\s]+$'
+          description: Must contain at least one digit and only phone-like characters.
+        shipping_address_line1:
+          type: string
+          minLength: 1
+          maxLength: 180
+        shipping_address_line2:
+          type: [string, 'null']
+          maxLength: 180
+        shipping_city:
+          type: string
+          minLength: 1
+          maxLength: 100
+        shipping_state:
+          type: string
+          minLength: 1
+          maxLength: 100
+        shipping_postal_code:
+          type: string
+          minLength: 1
+          maxLength: 20
+        shipping_country:
+          type: string
+          minLength: 2
+          maxLength: 2
+          pattern: '^[A-Z]{2}$'
+          description: Two-letter uppercase ISO 3166-1 alpha-2 country code.
+        customer_note:
+          type: [string, 'null']
+          maxLength: 500
+        payment_method:
+          $ref: '#/components/schemas/PaymentMethod'
+    CancelOrderRequest:
+      type: object
+      properties:
+        note:
+          type: [string, 'null']
+          maxLength: 500
+          description: Optional cancellation note. When omitted, the service records a default note.
+    StoreCategoryRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Trimmed and must be unique among categories.
+        description:
+          type: [string, 'null']
+          maxLength: 2000
+    UpdateCategoryRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: If present, must be non-empty and unique ignoring this category.
+        description:
+          type: [string, 'null']
+          maxLength: 2000
+    StoreProductRequest:
+      type: object
+      required:
+        - category_id
+        - name
+        - sku
+        - description
+        - price_cents
+        - stock_quantity
+      properties:
+        category_id:
+          type: integer
+          minimum: 1
+          description: Must reference an existing category.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9._-]+$'
+          description: Uppercased and trimmed before validation; must be unique.
+        description:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        price_cents:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+        compare_at_price_cents:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 100000000
+          description: When present and non-null, must be greater than or equal to price_cents.
+        stock_quantity:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        is_active:
+          type: boolean
+          default: true
+        is_featured:
+          type: boolean
+          default: false
+    UpdateProductRequest:
+      type: object
+      properties:
+        category_id:
+          type: integer
+          minimum: 1
+          description: Must reference an existing category.
+        name:
+          type: string
+          minLength: 1
+          maxLength: 160
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9._-]+$'
+          description: Uppercased and trimmed before validation; unique ignoring this product.
+        description:
+          type: string
+          minLength: 1
+          maxLength: 20000
+        price_cents:
+          type: integer
+          minimum: 1
+          maximum: 100000000
+        compare_at_price_cents:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 100000000
+          description: Effective compare-at price must be greater than or equal to the effective price.
+        stock_quantity:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        is_active:
+          type: boolean
+        is_featured:
+          type: boolean
+    UploadProductImageRequest:
+      type: object
+      required:
+        - image
+      properties:
+        image:
+          type: string
+          format: binary
+          description: 'Required image file: JPEG, PNG, or WebP; max 2048 KB; max 4000x4000 px.'
+        alt_text:
+          type: [string, 'null']
+          maxLength: 150
+    UpdateOrderStatusRequest:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - processing
+            - shipped
+            - delivered
+            - cancelled
+          description: Target status. Must be an allowed transition from the current status.
+        note:
+          type: [string, 'null']
+          maxLength: 500
+          description: Optional note stored in the status history; omitted or blank uses a default note.
+    UpdateCustomerRequest:
+      type: object
+      required:
+        - is_active
+      properties:
+        is_active:
+          type: boolean
+    UserResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/User'
+    CategoryResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Category'
+    CategoryListResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Category'
+    CategoryPaginatedResponse:
+      type: object
+      required:
+        - data
+        - links
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Category'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+    ProductResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Product'
+    ProductImageResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/ProductImage'
+    ProductPaginatedResponse:
+      type: object
+      required:
+        - data
+        - links
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Product'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+    CartResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/Cart'
+    OrderSummaryPaginatedResponse:
+      type: object
+      required:
+        - data
+        - links
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderSummary'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+    OrderDetailResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/OrderDetail'
+    CustomerPaginatedResponse:
+      type: object
+      required:
+        - data
+        - links
+        - meta
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomerSummary'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+    CustomerDetailResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/CustomerDetail'
+    DashboardResponse:
+      type: object
+      required:
+        - data
+      properties:
+        data:
+          $ref: '#/components/schemas/DashboardMetrics'
